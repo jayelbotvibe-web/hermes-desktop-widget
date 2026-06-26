@@ -1,0 +1,337 @@
+#!/usr/bin/env python3
+"""Hermes-style system monitor widget — PyQt5, dark theme, XWayland positioning."""
+
+import os, sys, json, time, subprocess
+from pathlib import Path
+import psutil
+from PyQt5.QtCore import Qt, QTimer, QPoint, QRect
+from PyQt5.QtWidgets import (QApplication, QWidget, QLabel, QVBoxLayout, QHBoxLayout,
+                              QProgressBar, QSystemTrayIcon, QMenu, QAction, QFrame)
+from PyQt5.QtGui import (QFont, QColor, QPalette, QPainterPath, QRegion)
+
+# ── Config ───────────────────────────────────────────────────
+CONFIG_DIR = Path.home() / ".config" / "hermes-monitor"
+CONFIG_FILE = CONFIG_DIR / "config.json"
+WIDTH, HEIGHT = 370, 560
+FONT = "DejaVu Sans Mono, monospace"
+FONT_SIZE = 11
+FONT_TITLE = 13
+FONT_SMALL = 10
+RADIUS = 10  # corner radius
+
+# ── Colors ───────────────────────────────────────────────────
+BG    = "#020617"
+FG    = "#94a3b8"
+CYAN  = "#22d3ee"
+GREEN = "#34d399"
+AMBER = "#fbbf24"
+RED   = "#fb7185"
+PURPLE= "#a78bfa"
+SLATE = "#64748b"
+DARK  = "#1e293b"
+BORDER= "#1e293b"
+
+# ── Data helpers ─────────────────────────────────────────────
+_prev_net = None; _prev_net_time = None
+
+def cpu_temp():
+    try:
+        for chip in psutil.sensors_temperatures().values():
+            for s in chip:
+                if any(k in s.label.lower() for k in ("core","cpu","package")):
+                    return int(s.current)
+            if chip: return int(chip[0].current)
+    except: pass
+    return None
+
+def net_speed():
+    global _prev_net, _prev_net_time
+    now = time.time()
+    io = psutil.net_io_counters()
+    if _prev_net is None:
+        _prev_net = io; _prev_net_time = now; return (0,0)
+    dt = now - _prev_net_time
+    if dt < 0.5: return (0,0)
+    up = (io.bytes_sent - _prev_net.bytes_sent) / dt
+    dn = (io.bytes_recv - _prev_net.bytes_recv) / dt
+    _prev_net = io; _prev_net_time = now
+    return (up, dn)
+
+def fmt_bytes(b):
+    if b >= 1_073_741_824: return f"{b/1_073_741_824:.1f}G"
+    if b >= 1_048_576: return f"{b/1_048_576:.0f}M"
+    if b >= 1024: return f"{b/1024:.0f}K"
+    return f"{b}B"
+
+def fmt_speed(bps):
+    if bps >= 1_048_576: return f"{bps/1_048_576:.1f}MB/s"
+    if bps >= 1024: return f"{bps/1024:.0f}KB/s"
+    return f"{bps:.0f}B/s"
+
+def iface_ip(iface="wlo1"):
+    try:
+        for a in psutil.net_if_addrs().get(iface, []):
+            if a.family == 2: return a.address
+    except: pass
+    return "—"
+
+def disk_mount(path):
+    try: return os.path.ismount(path)
+    except: return False
+
+def docker_count():
+    try:
+        out = subprocess.check_output(["docker","ps","--format","{{.Names}}"], timeout=5, stderr=subprocess.DEVNULL).decode().strip()
+        return len([l for l in out.split("\n") if l]) if out else 0
+    except: return None
+
+def vm_running(name="SIFT"):
+    try:
+        out = subprocess.check_output(["vmrun","-T","ws","list"], timeout=5, stderr=subprocess.DEVNULL).decode()
+        return any(name.lower() in l.lower() for l in out.split("\n"))
+    except: return False
+
+def vpn_up():
+    try:
+        with open("/sys/class/net/wg0/operstate") as f:
+            return f.read().strip() != "down"
+    except: return False
+
+# ── Widget ───────────────────────────────────────────────────
+class HermesMonitor(QWidget):
+    def __init__(self):
+        super().__init__(flags=Qt.Tool | Qt.FramelessWindowHint)
+        self.setWindowTitle("hermes-monitor")
+        self.setFixedSize(WIDTH, HEIGHT)
+        self.setAttribute(Qt.WA_TranslucentBackground)
+        self.setWindowOpacity(0.88)
+
+        self._load_config()
+        self._setup_ui()
+        self._apply_style()
+        self._restore_position()
+        self._apply_rounded_corners()
+
+        self.timer = QTimer(); self.timer.timeout.connect(self._tick)
+        self.timer.start(2000)
+        self._tick()
+        self._setup_tray()
+
+    def _apply_rounded_corners(self):
+        path = QPainterPath()
+        path.addRoundedRect(0, 0, WIDTH, HEIGHT, RADIUS, RADIUS)
+        self.setMask(QRegion(path.toFillPolygon().toPolygon()))
+
+    def _load_config(self):
+        CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+        self.cfg = {"x": 1440, "y": 0}
+        try:
+            if CONFIG_FILE.exists():
+                self.cfg.update(json.loads(CONFIG_FILE.read_text()))
+        except: pass
+
+    def _save_config(self):
+        CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+        g = self.geometry()
+        self.cfg["x"] = g.x(); self.cfg["y"] = g.y()
+        CONFIG_FILE.write_text(json.dumps(self.cfg))
+
+    def _restore_position(self):
+        self.move(self.cfg.get("x", 1440), self.cfg.get("y", 0))
+
+    def _setup_ui(self):
+        self.setAutoFillBackground(False)
+        self.layout = QVBoxLayout()
+        self.layout.setContentsMargins(16, 14, 16, 14)
+        self.layout.setSpacing(0)
+        self.setLayout(self.layout)
+
+    def _apply_style(self):
+        self.setStyleSheet(f"""
+            * {{ font-family: "{FONT}"; }}
+            QWidget {{ color: {FG}; background: transparent; }}
+            QProgressBar {{
+                border: none;
+                background: {DARK};
+                border-radius: 7px;
+                min-height: 10px;
+                max-height: 10px;
+                text-align: center;
+                color: transparent;
+            }}
+            QProgressBar::chunk {{ border-radius: 7px; }}
+        """)
+
+    def _setup_tray(self):
+        icon = self.style().standardIcon(self.style().SP_ComputerIcon)
+        self.tray = QSystemTrayIcon(icon, self)
+        menu = QMenu()
+        show_a = menu.addAction("Show"); show_a.triggered.connect(self.show)
+        hide_a = menu.addAction("Hide"); hide_a.triggered.connect(self.hide)
+        menu.addSeparator()
+        exit_a = menu.addAction("Exit"); exit_a.triggered.connect(self.close)
+        self.tray.setContextMenu(menu)
+        self.tray.activated.connect(lambda r: self.show() if r == QSystemTrayIcon.Trigger else None)
+        self.tray.show()
+
+    def closeEvent(self, e):
+        self._save_config()
+        super().closeEvent(e)
+
+    # ── Paint background with rounded rect + border ───────────
+    def paintEvent(self, e):
+        from PyQt5.QtGui import QPainter, QBrush, QPen, QPainterPath
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        # Fill
+        p.setBrush(QColor(BG))
+        p.setPen(Qt.NoPen)
+        p.drawRoundedRect(1, 1, WIDTH-2, HEIGHT-2, RADIUS, RADIUS)
+        # Subtle border
+        p.setBrush(Qt.NoBrush)
+        p.setPen(QPen(QColor(BORDER), 1))
+        p.drawRoundedRect(0, 0, WIDTH-1, HEIGHT-1, RADIUS, RADIUS)
+
+    # ── Tick ──────────────────────────────────────────────────
+    def _tick(self):
+        _clear_layout(self.layout)
+
+        now = time.strftime("%a %d %b  %H:%M")
+        self._hdr("⬡  hermes lab", CYAN)
+        self._label(now, SLATE, FONT_SIZE, bottom=2)
+
+        # ── system section ──
+        self._section("system")
+
+        cpu_pct = psutil.cpu_percent(interval=0)
+        temp = cpu_temp(); tstr = f"  {temp}°C" if temp else ""
+        self._metric("cpu", f"{cpu_pct:.0f}%{tstr}", cpu_pct, GREEN)
+
+        mem = psutil.virtual_memory()
+        self._metric("ram", f"{mem.percent:.0f}%  {fmt_bytes(mem.used)} / {fmt_bytes(mem.total)}", mem.percent, GREEN)
+
+        # ── processes ──
+        self._section("processes")
+        self._label("name               pid   cpu   mem", SLATE, FONT_SMALL, bottom=1)
+        procs = sorted([p for p in psutil.process_iter(["name","pid","cpu_percent","memory_percent"]) if p.info["name"]],
+                       key=lambda p: p.info["memory_percent"] or 0, reverse=True)[:5]
+        for p in procs:
+            name = (p.info["name"] or "")[:16]
+            pid = str(p.info["pid"])
+            cpu = f"{p.info['cpu_percent'] or 0:.0f}"
+            mem = f"{p.info['memory_percent'] or 0:.1f}"
+            self._label(f"{name:<16} {pid:>5}  {cpu:>3}%  {mem:>4}%", FG, FONT_SMALL)
+
+        # ── disk ──
+        self._section("disk")
+        for path, label in [("/", "/"), ("/home/niel/pentest", "pentest"), ("/home/niel/forensics", "forensic")]:
+            if path == "/" or disk_mount(path):
+                u = psutil.disk_usage(path)
+                self._metric(f"{label:<11}", f"{fmt_bytes(u.used)} / {fmt_bytes(u.total)}  {u.percent:.0f}%", u.percent, PURPLE)
+            else:
+                self._metric(f"{label:<11}", "not mounted", 0, RED)
+
+        # ── labs ──
+        self._section("labs")
+
+        p_mounted = disk_mount("/home/niel/pentest")
+        d = docker_count()
+        if p_mounted:
+            d_str = f"{d} containers" if d is not None else "mounted"
+            self._status("pentest", d_str, GREEN)
+        else:
+            self._status("pentest", "off", RED)
+
+        f_mounted = disk_mount("/home/niel/forensics")
+        self._status("forensics", "mounted" if f_mounted else "root fs", GREEN if f_mounted else AMBER)
+        self._status("sift vm", "running" if vm_running() else "stopped", GREEN if vm_running() else SLATE)
+        self._status("vpn", "connected" if vpn_up() else "disconnected", GREEN if vpn_up() else SLATE)
+
+        # ── network ──
+        self._section("net")
+        up_speed, dn_speed = net_speed()
+        ip = iface_ip()
+        self._row(ip if ip else "wlo1", f"▲ {fmt_speed(up_speed):>7}  ▼ {fmt_speed(dn_speed)}", SLATE, FG)
+
+        # ── footer ──
+        self._sep()
+        self._label(f"{os.uname().nodename} · hermes monitor", SLATE, FONT_SMALL, align=Qt.AlignCenter)
+
+    # ── UI helpers ────────────────────────────────────────────
+    def _hdr(self, text, color):
+        lbl = QLabel(text)
+        lbl.setStyleSheet(f"color: {color}; font-weight: bold; font-size: {FONT_TITLE}px; padding-bottom: 4px;")
+        self.layout.addWidget(lbl)
+
+    def _section(self, text):
+        self.layout.addSpacing(8)
+        lbl = QLabel(text.upper())
+        lbl.setStyleSheet(f"color: {SLATE}; font-size: {FONT_SMALL}px; font-weight: bold; "
+                          f"padding-bottom: 3px; border-bottom: 1px solid {DARK}; margin-bottom: 2px;")
+        self.layout.addWidget(lbl)
+        self.layout.addSpacing(3)
+
+    def _label(self, text, color, size, align=Qt.AlignLeft, bottom=0):
+        lbl = QLabel(text)
+        lbl.setStyleSheet(f"color: {color}; font-size: {size}px; padding-bottom: {bottom}px;")
+        lbl.setAlignment(align)
+        self.layout.addWidget(lbl)
+
+    def _row(self, left, right, lcolor, rcolor):
+        w = QWidget()
+        w.setStyleSheet("background: transparent;")
+        h = QHBoxLayout(); h.setContentsMargins(0,0,0,0); h.setSpacing(0)
+        l = QLabel(left); r = QLabel(right)
+        l.setStyleSheet(f"color: {lcolor}; font-size: {FONT_SIZE}px; background: transparent;")
+        r.setStyleSheet(f"color: {rcolor}; font-size: {FONT_SIZE}px; background: transparent;")
+        r.setAlignment(Qt.AlignRight)
+        h.addWidget(l, 1); h.addWidget(r, 0)
+        w.setLayout(h)
+        self.layout.addWidget(w)
+
+    def _metric(self, label, value, pct, color):
+        self._row(label, value, color, FG)
+        bar = QProgressBar(); bar.setRange(0, 100); bar.setValue(int(pct))
+        bar.setTextVisible(False)
+        bar.setStyleSheet(f"QProgressBar::chunk {{ background-color: {color}; }}")
+        self.layout.addWidget(bar)
+
+    def _status(self, label, value, color):
+        self._row(f"● {label}", value, color, FG)
+
+    def _sep(self):
+        f = QFrame(); f.setFrameShape(QFrame.HLine)
+        f.setStyleSheet(f"max-height: 1px; background: {DARK}; margin: 6px 0;")
+        self.layout.addWidget(f)
+
+    # ── Drag to move ──────────────────────────────────────────
+    def mousePressEvent(self, e):
+        if e.button() == Qt.LeftButton:
+            self._drag_pos = e.globalPos() - self.frameGeometry().topLeft()
+        super().mousePressEvent(e)
+
+    def mouseMoveEvent(self, e):
+        if e.buttons() == Qt.LeftButton and hasattr(self, '_drag_pos'):
+            self.move(e.globalPos() - self._drag_pos)
+        super().mouseMoveEvent(e)
+
+    def mouseReleaseEvent(self, e):
+        if e.button() == Qt.LeftButton:
+            self._save_config()
+        super().mouseReleaseEvent(e)
+
+
+def _clear_layout(layout):
+    while layout.count():
+        item = layout.takeAt(0)
+        w = item.widget()
+        if w: w.deleteLater()
+        elif item.layout(): _clear_layout(item.layout())
+
+
+if __name__ == "__main__":
+    app = QApplication(sys.argv)
+    app.setQuitOnLastWindowClosed(False)
+    w = HermesMonitor()
+    w.show()
+    sys.exit(app.exec_())
