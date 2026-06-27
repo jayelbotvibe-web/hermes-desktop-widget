@@ -1,4 +1,4 @@
-# hermes-monitor
+# hermes-desktop-widget
 
 Dark-themed desktop system monitor widget for Linux. Lightweight, draggable, and actually works on **Wayland** (via XWayland).
 
