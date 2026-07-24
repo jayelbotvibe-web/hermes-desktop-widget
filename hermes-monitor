@@ -169,7 +169,7 @@ class HermesMonitor(QWidget):
         show_a = menu.addAction("Show"); show_a.triggered.connect(self.show)
         hide_a = menu.addAction("Hide"); hide_a.triggered.connect(self.hide)
         menu.addSeparator()
-        exit_a = menu.addAction("Exit"); exit_a.triggered.connect(self.close)
+        exit_a = menu.addAction("Exit"); exit_a.triggered.connect(lambda: (self._save_config(), QApplication.instance().quit()))
         self.tray.setContextMenu(menu)
         self.tray.activated.connect(lambda r: self.show() if r == QSystemTrayIcon.Trigger else None)
         self.tray.show()
@@ -244,14 +244,16 @@ class HermesMonitor(QWidget):
 
         f_mounted = disk_mount("/home/niel/forensics")
         self._status("forensics", "mounted" if f_mounted else "root fs", GREEN if f_mounted else AMBER)
-        self._status("sift vm", "running" if vm_running() else "stopped", GREEN if vm_running() else SLATE)
-        self._status("vpn", "connected" if vpn_up() else "disconnected", GREEN if vpn_up() else SLATE)
+        vm = vm_running()
+        self._status("sift vm", "running" if vm else "stopped", GREEN if vm else SLATE)
+        vpn = vpn_up()
+        self._status("vpn", "connected" if vpn else "disconnected", GREEN if vpn else SLATE)
 
         # ── network ──
         self._section("net")
         up_speed, dn_speed = net_speed()
         ip = iface_ip()
-        self._row(ip if ip else "wlo1", f"▲ {fmt_speed(up_speed):>7}  ▼ {fmt_speed(dn_speed)}", SLATE, FG)
+        self._row(ip, f"▲ {fmt_speed(up_speed):>7}  ▼ {fmt_speed(dn_speed)}", SLATE, FG)
 
         # ── footer ──
         self._sep()

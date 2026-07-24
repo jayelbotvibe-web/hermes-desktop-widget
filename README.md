@@ -37,7 +37,7 @@ Most Linux desktop widgets break on Wayland because they rely on client-side win
 sudo apt install python3-pyqt5 python3-psutil
 
 # Download the widget
-curl -o ~/.local/bin/hermes-monitor https://raw.githubusercontent.com/jayelbotvibe-web/hermes-monitor/main/hermes-monitor
+curl -o ~/.local/bin/hermes-monitor https://raw.githubusercontent.com/jayelbotvibe-web/hermes-desktop-widget/master/hermes-monitor
 chmod +x ~/.local/bin/hermes-monitor
 
 # Run it
