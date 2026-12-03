@@ -1,10 +1,12 @@
 # hermes-desktop-widget
 
-Dark-themed desktop system monitor widget for Linux. Lightweight, draggable, and actually works on **Wayland** (via XWayland).
+Midnight-blue desktop system monitor for Linux. Draggable, with live charts and support for **Wayland** through XWayland.
 
 Shows real-time lab stats: CPU, RAM, processes, disk usage, Docker containers, VM status, VPN status, and network throughput.
 
-![screenshot]()
+![Hermes Lab wallpaper colors](design-previews/hermes-square-installed.png)
+
+The screenshot shows the widget running; its system readings update automatically.
 
 ## Why this exists
 
@@ -12,16 +14,18 @@ Most Linux desktop widgets break on Wayland because they rely on client-side win
 
 ## Features
 
-- **CPU** usage + temperature
-- **RAM** usage with used/total
-- **Top 5 processes** by memory
-- **Disk** usage for multiple mount points
+- **CPU** usage, temperature, and two minutes of history
+- **RAM, GPU, and VRAM** in a compact resource strip
+- **Top 5 processes** by memory, with PID and CPU usage
+- **Storage** cards for the system drive and SSD, plus lab mount status
 - **Lab status** — Docker containers, LUKS mounts, VMware VMs, WireGuard VPN
-- **Network** — interface IP, upload/download speeds
-- **Dark theme** with curved progress bars and transparency
+- **Network** — active interface, IP, upload/download speeds, and a history graph
+- **Dark theme** with blue and violet accents, square corners, and progress bars
+- **Translucent surfaces** let the wallpaper show through while text stays opaque
+- **Background sampling** keeps hardware and lab commands outside the UI thread
 - **Draggable** — saves position on release, persists across restarts
 - **Auto-starts** on login
-- **System tray** icon with show/hide/exit
+- **Optional system tray** icon with show/hide/exit
 
 ## Requirements
 
@@ -63,12 +67,22 @@ EOF
 ## Usage
 
 - **Drag** anywhere — position saves automatically
-- **Right-click** the tray icon (or left-click) to show/hide
-- **Exit** from the tray menu
+- **Right-click** the widget to exit
+- Enable the optional tray with `"tray_enabled": true` in `~/.config/hermes-monitor/config.json`, then restart the widget
+- The widget restores its position and fits it inside the available desktop area
 
 ## Customizing
 
-Edit the `WIDTH`, `HEIGHT`, colors, or data sections at the top of the script. The data functions (`docker_count`, `vm_running`, `vpn_up`, etc.) are self-contained and easy to modify.
+Edit the color constants or `DISKS` list near the top of the script to change accents or monitored volumes. The layout is drawn at 420 × 924 pixels. `Sampler` collects live readings in a worker thread; `HermesMonitor` draws the interface and handles dragging, position persistence, and the optional tray.
+
+## Verification
+
+```bash
+python3 -m unittest discover -s tests -v
+```
+
+The checks cover removable drives, network counter resets and interface changes,
+missing GPU data, repeated Qt rendering, and saved window positions.
 
 ## Why XWayland?
 
